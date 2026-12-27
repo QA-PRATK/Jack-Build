@@ -1,0 +1,21 @@
+appId: com.yourcompany.shopbilling
+productName: Shop Billing
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**
+  - dist-node/**
+  - package.json
+extraResources:
+  - from: resources/mongod/
+    to: mongod/
+    filter: ["mongod.exe", "*.dll", "LICENSE*"]
+win:
+  target: nsis
+  icon: build/icon.ico
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  perMachine: false

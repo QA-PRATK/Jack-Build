@@ -1,0 +1,9 @@
+node_modules
+dist
+dist-node
+release
+.devdb
+.devdata
+resources/mongod/*.exe
+resources/mongod/*.dll
+*.log
