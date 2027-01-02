@@ -16,7 +16,8 @@
     "dist": "npm run build && electron-builder --win nsis",
     "seed": "tsx scripts/seed.ts",
     "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.json --noEmit",
+    "smoke": "node scripts/smoke.js"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.9.0",
@@ -62,11 +63,5 @@
     "vite": "^5.4.8",
     "vitest": "^2.1.2",
     "wait-on": "^8.0.1"
-  },
-  "allowScripts": {
-    "electron@32.3.3": true,
-    "mongodb-memory-server@10.4.3": true,
-    "esbuild@0.28.2": true,
-    "esbuild@0.21.5": true
   }
 }

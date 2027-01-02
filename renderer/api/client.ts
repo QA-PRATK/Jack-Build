@@ -3,7 +3,10 @@ import { useAuth } from '../store/auth';
 
 export const api = axios.create({ baseURL: 'http://127.0.0.1:4848/api', timeout: 15000 });
 
+const appKey = () => window.desktop?.apiKey ?? (import.meta as any).env?.VITE_API_KEY ?? 'dev-only-key';
+
 api.interceptors.request.use((config) => {
+  config.headers['x-app-key'] = appKey();
   const token = useAuth.getState().token;
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;

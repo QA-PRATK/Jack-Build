@@ -1,6 +1,6 @@
 import { Schema, model, ClientSession } from 'mongoose';
 
-const Counter = model('Counter', new Schema({ _id: String, seq: { type: Number, default: 0 } }));
+export const Counter = model('Counter', new Schema({ _id: String, seq: { type: Number, default: 0 } }));
 
 export { financialYear } from './fy';
 import { financialYear } from './fy';

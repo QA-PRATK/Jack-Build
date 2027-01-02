@@ -7,11 +7,13 @@ import { api, errorMessage } from '../api/client';
 import { useAuth } from '../store/auth';
 import { AuthShell } from '../components/AuthShell';
 import { Field } from '../components/Field';
+import { RestoreNewShop } from './RestoreNewShop';
 
 export default function Login() {
   const nav = useNavigate();
   const setSession = useAuth((s) => s.setSession);
   const [error, setError] = useState('');
+  const [restoring, setRestoring] = useState(false);
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<LoginInput>({ resolver: zodResolver(loginSchema) });
 
   const onSubmit = async (data: LoginInput) => {
@@ -40,6 +42,10 @@ export default function Login() {
       <p className="mt-5 text-center text-sm text-slate-500">
         New shop? <Link className="font-medium text-brand-600 hover:underline" to="/register">Register your shop</Link>
       </p>
+      <p className="mt-2 text-center text-sm text-slate-500">
+        New computer? <button type="button" className="font-medium text-brand-600 hover:underline" onClick={() => setRestoring(true)}>Restore from a backup file</button>
+      </p>
+      {restoring && <RestoreNewShop onClose={() => setRestoring(false)} />}
     </AuthShell>
   );
 }

@@ -5,21 +5,28 @@ import { useAuth } from '../store/auth';
 import { useTheme } from '../store/theme';
 import { Toaster } from './Toaster';
 
-export const MODULES: { path: string; label: string; phase: number; done?: boolean }[] = [
-  { path: '/', label: 'Dashboard', phase: 3 },
-  { path: '/sales', label: 'Sales billing', phase: 8, done: true },
-  { path: '/purchases', label: 'Purchases', phase: 6, done: true },
-  { path: '/products', label: 'Products', phase: 5, done: true },
-  { path: '/inventory', label: 'Inventory', phase: 7, done: true },
-  { path: '/buyers', label: 'Customers', phase: 4, done: true },
-  { path: '/sellers', label: 'Suppliers', phase: 4, done: true },
-  { path: '/payments', label: 'Payments', phase: 10, done: true },
-  { path: '/returns', label: 'Returns', phase: 11, done: true },
-  { path: '/reports', label: 'Reports', phase: 12, done: true },
-  { path: '/templates', label: 'Invoice design', phase: 9, done: true },
-  { path: '/shop', label: 'Shop details', phase: 3 },
-  { path: '/settings', label: 'Settings', phase: 9, done: true },
-  { path: '/backup', label: 'Backup and restore', phase: 13 },
+export type Role = 'owner' | 'manager' | 'staff';
+const ALL: Role[] = ['owner', 'manager', 'staff'];
+const MGR: Role[] = ['owner', 'manager'];
+
+/** What each role sees in the menu. The server enforces the same rules, so hiding a page is only a convenience. */
+export const MODULES: { path: string; label: string; phase: number; done?: boolean; roles: Role[] }[] = [
+  { path: '/', label: 'Dashboard', phase: 3, roles: ALL },
+  { path: '/sales', label: 'Sales billing', phase: 8, done: true, roles: ALL },
+  { path: '/purchases', label: 'Purchases', phase: 6, done: true, roles: MGR },
+  { path: '/products', label: 'Products', phase: 5, done: true, roles: ALL },
+  { path: '/inventory', label: 'Inventory', phase: 7, done: true, roles: ALL },
+  { path: '/buyers', label: 'Customers', phase: 4, done: true, roles: ALL },
+  { path: '/sellers', label: 'Suppliers', phase: 4, done: true, roles: MGR },
+  { path: '/payments', label: 'Payments', phase: 10, done: true, roles: MGR },
+  { path: '/returns', label: 'Returns', phase: 11, done: true, roles: MGR },
+  { path: '/reports', label: 'Reports', phase: 12, done: true, roles: MGR },
+  { path: '/templates', label: 'Invoice design', phase: 9, done: true, roles: MGR },
+  { path: '/shop', label: 'Shop details', phase: 3, roles: ['owner'] },
+  { path: '/settings', label: 'Settings', phase: 9, done: true, roles: ['owner'] },
+  { path: '/users', label: 'Users', phase: 13, done: true, roles: ['owner'] },
+  { path: '/backup', label: 'Backup and restore', phase: 13, done: true, roles: ['owner'] },
+  { path: '/activity', label: 'Activity log', phase: 13, done: true, roles: ['owner'] },
 ];
 
 function DbStatus() {
@@ -69,7 +76,7 @@ export default function Layout() {
       <aside className="flex w-60 shrink-0 flex-col bg-ink-800 text-slate-300">
         <div className="px-5 py-5 text-lg font-semibold text-white">{shopName || 'Shop Billing'}</div>
         <nav className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-4">
-          {MODULES.map((m) => (
+          {MODULES.filter((m) => m.roles.includes((owner?.role ?? 'staff') as Role)).map((m) => (
             <NavLink key={m.path} to={m.path} end={m.path === '/'}
               className={({ isActive }) => `block rounded-md px-3 py-2 text-sm ${isActive ? 'bg-brand-600 text-white' : 'hover:bg-ink-700'}`}>
               {m.label}
@@ -83,7 +90,7 @@ export default function Layout() {
           <div className="flex items-center gap-4">
             <DbStatus />
             <button className="btn-ghost" onClick={toggle} aria-label="Switch colour theme">{theme === 'light' ? 'Dark mode' : 'Light mode'}</button>
-            <span className="text-sm font-medium">{owner?.name}</span>
+            <NavLink to="/account" className="text-sm font-medium hover:underline" title="Your account">{owner?.name}</NavLink>
             <button className="btn-ghost" onClick={signOut}>Sign out</button>
           </div>
         </header>

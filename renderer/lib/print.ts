@@ -52,7 +52,7 @@ export async function saveReportPdf(html: string, name: string, landscape: boole
 }
 
 /** Saves downloaded bytes (such as an Excel file) with a Save dialog, or as a normal browser download. */
-export async function saveBytes(bytes: ArrayBuffer, name: string, ext: 'xlsx' | 'pdf', mime: string): Promise<string | undefined> {
+export async function saveBytes(bytes: ArrayBuffer, name: string, ext: 'xlsx' | 'pdf' | 'sbbackup', mime: string): Promise<string | undefined> {
   if (window.desktop) { const r = await window.desktop.saveFile(new Uint8Array(bytes), name, ext); return r.saved ? r.path : undefined; }
   const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
   const a = document.createElement('a');

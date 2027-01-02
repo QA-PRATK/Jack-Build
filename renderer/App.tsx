@@ -13,6 +13,10 @@ import PaymentsPage from './pages/payments/PaymentsPage';
 import ReturnEditor from './pages/returns/ReturnEditor';
 import ReturnsPage from './pages/returns/ReturnsPage';
 import ReportsPage from './pages/reports/ReportsPage';
+import Account from './pages/Account';
+import Activity from './pages/admin/Activity';
+import Backup from './pages/admin/Backup';
+import Users from './pages/admin/Users';
 import PartyPage from './pages/parties/PartyPage';
 import ProductsPage from './pages/products/ProductsPage';
 import PurchaseEditor from './pages/purchases/PurchaseEditor';
@@ -45,6 +49,10 @@ export default function App() {
         <Route path="/products" element={<ProductsPage />} />
         <Route path="/inventory" element={<InventoryPage />} />
         <Route path="/settings" element={<Settings />} />
+        <Route path="/account" element={<Account />} />
+        <Route path="/users" element={<Users />} />
+        <Route path="/backup" element={<Backup />} />
+        <Route path="/activity" element={<Activity />} />
         <Route path="/templates" element={<TemplatesPage />} />
         <Route path="/payments" element={<PaymentsPage />} />
         <Route path="/returns" element={<ReturnsPage />} />

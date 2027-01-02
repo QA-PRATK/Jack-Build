@@ -61,11 +61,11 @@ export function registerPrinting(getMainWindow: () => BrowserWindow | undefined)
 
   // Saves a file the app made (an Excel report, for example) wherever the person chooses.
   ipcMain.handle('file:save', async (_e, data: unknown, suggestedName: unknown, ext: unknown) => {
-    if (!(data instanceof Uint8Array) || data.byteLength === 0 || data.byteLength > 50 * 1024 * 1024) throw new Error('Invalid file');
-    if (ext !== 'xlsx' && ext !== 'pdf') throw new Error('Invalid file type');
-    const base = (typeof suggestedName === 'string' ? suggestedName : 'report').replace(/[^\w.-]+/g, '_').replace(/\.(xlsx|pdf)$/i, '').slice(0, 80) || 'report';
+    if (!(data instanceof Uint8Array) || data.byteLength === 0 || data.byteLength > 1024 * 1024 * 1024) throw new Error('Invalid file');
+    if (ext !== 'xlsx' && ext !== 'pdf' && ext !== 'sbbackup') throw new Error('Invalid file type');
+    const base = (typeof suggestedName === 'string' ? suggestedName : 'report').replace(/[^\w.-]+/g, '_').replace(/\.(xlsx|pdf|sbbackup)$/i, '').slice(0, 80) || 'report';
     const win = getMainWindow();
-    const target = { title: 'Save file', defaultPath: `${base}.${ext}`, filters: [{ name: ext === 'xlsx' ? 'Excel workbook' : 'PDF', extensions: [ext] }] };
+    const target = { title: 'Save file', defaultPath: `${base}.${ext}`, filters: [{ name: ext === 'xlsx' ? 'Excel workbook' : ext === 'pdf' ? 'PDF' : 'Shop Billing backup', extensions: [ext] }] };
     const picked = win ? await dialog.showSaveDialog(win, target) : await dialog.showSaveDialog(target);
     if (picked.canceled || !picked.filePath) return { saved: false };
     fs.writeFileSync(picked.filePath, Buffer.from(data));

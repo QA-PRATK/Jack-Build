@@ -42,7 +42,7 @@ describe.skipIf(!BASE)('API integration (real MongoDB)', () => {
     process.env.APP_DATA_DIR = `/tmp/${dbName}`;
     const uri = BASE!.replace(/\/(\?|$)/, `/${dbName}$1`);
     const { startApiServer } = await import('./app');
-    server = await startApiServer(uri, PORT);
+    server = await startApiServer(uri, PORT, { scheduler: false, rateLimit: false });
 
     expect((await call('POST', '/auth/register', undefined, shopInput('1001', 'a@shop.test'))).status).toBe(201);
     expect((await call('POST', '/auth/register', undefined, shopInput('1002', 'b@shop.test'))).status).toBe(201);
@@ -1331,6 +1331,297 @@ describe.skipIf(!BASE)('API integration (real MongoDB)', () => {
       expect(only.items.every((x: any) => x.action === 'RESET_PASSWORD')).toBe(true);
       expect((await call('GET', '/audit?from=2020-01-01&to=2020-01-31', G)).body.total).toBe(0);
       expect((await call('GET', '/audit', B)).body.items.some((x: any) => x.action === 'CREATE_USER')).toBe(false);
+    });
+  });
+
+  describe('backup and restore', () => {
+    let E = '', EID = '', BE: any, SE: any, PE1: any, PE2: any, staffToken = '';
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const backups = () => call('GET', '/backups', E);
+    const make = (body: object = {}) => call('POST', '/backups', E, body);
+    const restore = (name: string, body: object = {}, token = E) => call('POST', `/backups/${name}/restore`, token, { confirmShopCode: '1007', ...body });
+    const bytesOf = async (name: string, token = E) => Buffer.from(await (await fetch(`${api}/backups/${name}/download`, { headers: { Authorization: `Bearer ${token}` } })).arrayBuffer());
+    const upload = async (bytes: Buffer, headers: Record<string, string> = {}, token = E, path = '/backups/upload/restore') => {
+      const res = await fetch(api + path, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream', ...headers }, body: bytes });
+      const text = await res.text();
+      return { status: res.status, body: text ? JSON.parse(text) : undefined };
+    };
+    const sale = (body: object = {}) => call('POST', '/sales', E, { buyerId: BE._id, date: today, priceMode: 'exclusive', payments: [], items: [{ productId: PE1._id, qtyMilli: 1000, unitPrice: 100000, discount: 0 }], ...body });
+
+    /** Everything a shop owner would notice if a restore went wrong. */
+    const snap = async () => {
+      const list = async (path: string) => (await call('GET', path, E)).body;
+      const products = (await list('/products?status=all&limit=100')).items;
+      return {
+        buyers: (await list('/buyers?status=all&limit=100')).items.map((b: any) => [b.shopName, b.isActive, b.outstanding]),
+        sellers: (await list('/sellers?status=all&limit=100')).items.map((b: any) => [b.shopName, b.outstanding]),
+        stock: products.map((p: any) => [p.productNo, p.stockMilli]),
+        sales: (await list('/sales?status=all&limit=100')).items.map((x: any) => [x.invoiceNo, x.status, x.grandTotal, x.balance, x.returnedTotal]),
+        purchases: (await list('/purchases?status=all&limit=100')).items.map((x: any) => [x.entryNo, x.status, x.grandTotal, x.balance]),
+        payments: (await list('/payments/customers?status=all')).items.length + (await list('/payments/suppliers?status=all')).items.length,
+        returns: (await list('/returns/sales?status=all')).items.length,
+        templates: (await list('/templates')).map((t: any) => t.name).sort(),
+        upi: (await list('/settings')).payment?.upiId ?? '',
+      };
+    };
+    const putUpi = async (upiId: string) => {
+      const c = (await call('GET', '/settings', E)).body;
+      return call('PUT', '/settings', E, { priceMode: c.priceMode, allowNegativeStock: c.allowNegativeStock, invoiceNoFormat: c.invoiceNoFormat, purchaseNoFormat: c.purchaseNoFormat, receiptNoFormat: c.receiptNoFormat, voucherNoFormat: c.voucherNoFormat, salesReturnNoFormat: c.salesReturnNoFormat, purchaseReturnNoFormat: c.purchaseReturnNoFormat, printer: { name: '', paperSize: 'A4' }, payment: { upiId } });
+    };
+
+    beforeAll(async () => {
+      await call('POST', '/auth/register', undefined, shopInput('1007', 'e@shop.test'));
+      E = (await call('POST', '/auth/login', undefined, { email: 'e@shop.test', password: 'Secret123' })).body.token;
+      EID = (await call('GET', '/auth/shop', E)).body._id;
+      staffToken = (await call('POST', '/auth/login', undefined, { email: 'staff@shop.test', password: 'Secret123' })).body.token;
+      BE = (await call('POST', '/buyers', E, party({ shopName: 'Backup Buyer', gstin: '24PQRST5678L1Z2', creditLimit: 100000000 }))).body;
+      SE = (await call('POST', '/sellers', E, party({ shopName: 'Backup Supplier', gstin: '24PQRST5678L1Z2' }))).body;
+      const mk = async (no: string, rate: number, cost: number, price: number) => (await call('POST', '/products', E, product({ productNo: no, color: '', size: '', gstRateBp: rate, purchasePrice: cost, sellingPrice: price, openingStockMilli: 0, minStockMilli: 0 }))).body;
+      PE1 = await mk('BK-1', 500, 40000, 100000); PE2 = await mk('BK-2', 1200, 20000, 50000);
+      await call('POST', '/purchases', E, { sellerId: SE._id, date: '2026-04-01', priceMode: 'exclusive', paid: 400000, paymentMode: 'bank', items: [{ productId: PE1._id, qtyMilli: 30000, unitPrice: 40000, gstRateBp: 500 }] });
+      await call('POST', '/purchases', E, { sellerId: SE._id, date: '2026-04-02', priceMode: 'exclusive', paid: 0, items: [{ productId: PE2._id, qtyMilli: 10000, unitPrice: 20000, gstRateBp: 1200 }] });
+      const s1 = (await sale({ date: '2026-04-10', items: [{ productId: PE1._id, qtyMilli: 4000, unitPrice: 100000, discount: 0 }], payments: [{ mode: 'upi', amount: 100000 }] })).body;
+      await sale({ buyerId: undefined, date: '2026-04-11', items: [{ productId: PE2._id, qtyMilli: 1000, unitPrice: 50000, discount: 0 }], payments: [{ mode: 'cash', amount: 56000 }] });
+      await call('POST', '/payments/customers', E, { partyId: BE._id, date: '2026-04-12', amount: 50000, mode: 'cash', docId: s1._id });
+      await call('POST', '/returns/sales', E, { docId: s1._id, date: '2026-04-13', items: [{ itemId: s1.items[0]._id, qtyMilli: 1000 }], reason: 'One returned', refundAmount: 0 });
+      await call('POST', '/payments/suppliers', E, { partyId: SE._id, date: '2026-04-14', amount: 100000, mode: 'bank' });
+      await call('POST', '/templates', E, { name: 'Backup test design', paperSize: 'A5', title: 'BILL' });
+      await putUpi('shop@upi');
+    });
+
+    it('makes a manual backup that is listed, downloadable, and a valid checksummed file', async () => {
+      const r = await make();
+      expect(r.status).toBe(201);
+      expect(r.body).toMatchObject({ kind: 'manual', encrypted: false });
+      expect(r.body.name).toMatch(/^1007_\d{8}-\d{6}(-[0-9a-f]{3})?_manual\.sbbackup$/);
+      expect(r.body.size).toBeGreaterThan(200);
+      const list = (await backups()).body;
+      expect(list.items.map((x: any) => x.name)).toContain(r.body.name);
+      expect(list.settings).toMatchObject({ autoEnabled: true, intervalHours: 24, keepLast: 10 });
+
+      const bytes = await bytesOf(r.body.name);
+      expect(bytes.subarray(0, 4).toString()).toBe('SBBK');
+      expect(bytes[5]).toBe(0);
+      const zlib = await import('zlib'), crypto = await import('crypto');
+      const lines = zlib.gunzipSync(bytes.subarray(8)).toString('utf8').trim().split('\n');
+      const header = JSON.parse(lines[0]), end = JSON.parse(lines[lines.length - 1]);
+      expect(header).toMatchObject({ t: 'header', format: 'shopbilling-backup', shopCode: '1007', kind: 'manual' });
+      expect(header.counts).toMatchObject({ buyers: 1, sellers: 1, products: 2, sales: 2, purchases: 2, salesreturns: 1, shops: 1 });
+      expect(end.docs).toBe(lines.length - 2);
+      expect(end.docs).toBe(Object.values(header.counts).reduce((a: number, b: any) => a + b, 0));
+      expect(crypto.createHash('sha256').update(lines.slice(0, -1).map((l) => l + '\n').join('')).digest('hex')).toBe(end.sha256);
+    });
+
+    it('puts the shop back exactly as it was, undoing everything done since, and can itself be undone', async () => {
+      const before = await snap();
+      const aBefore = (await call('GET', '/sales?status=all&limit=100', A)).body.total;
+      const saved = (await make()).body;
+
+      const later = (await sale()).body;
+      await call('POST', `/sales/${(await call('GET', '/sales?q=Walk-in', E)).body.items[0]._id}/cancel`, E, { reason: 'Cancelled after backup' });
+      await call('PATCH', `/buyers/${BE._id}/active`, E, { isActive: false });
+      await putUpi('changed@upi');
+      await call('POST', '/products', E, product({ productNo: 'BK-NEW', color: '', size: '', openingStockMilli: 0 }));
+      const after = await snap();
+      expect(after).not.toEqual(before);
+
+      expect((await restore(saved.name, { confirmShopCode: '9999' })).status).toBe(400);
+      expect((await restore(saved.name, { confirmShopCode: '' })).status).toBe(400);
+      expect(await snap()).toEqual(after);
+
+      const r = await restore(saved.name);
+      expect(r.status).toBe(200);
+      expect(r.body.restored).toBeGreaterThan(30);
+      expect(r.body.safetyCopy).toMatch(/_pre-restore\.sbbackup$/);
+      expect(await snap()).toEqual(before);
+      expect((await call('GET', '/inventory/integrity', E)).body.ok).toBe(true);
+      const ledger = (await call('GET', `/buyers/${BE._id}/ledger`, E)).body;
+      expect(ledger.closingBalance).toBe(ledger.recordedOutstanding);
+      expect((await call('GET', '/sales?status=all&limit=100', A)).body.total).toBe(aBefore);
+
+      expect((await restore(r.body.safetyCopy)).status).toBe(200);
+      expect(await snap()).toEqual(after);
+      expect((await restore(saved.name)).status).toBe(200);
+      expect(await snap()).toEqual(before);
+
+      await call('PATCH', `/buyers/${BE._id}/active`, E, { isActive: true });
+      const next = (await sale()).body;
+      expect(next.invoiceNo).toBe(later.invoiceNo);
+      expect((await call('GET', '/auth/me', E)).status).toBe(200);
+    });
+
+    it('can protect a backup with a password, and will not open it without that password', async () => {
+      const r = (await make({ password: 'Backup-pass-1' })).body;
+      expect(r.encrypted).toBe(true);
+      const bytes = await bytesOf(r.name);
+      expect(bytes[5]).toBe(1);
+      expect(bytes.includes(Buffer.from('Backup Buyer'))).toBe(false);
+      expect((await call('POST', '/backups', E, { password: 'short' })).status).toBe(400);
+      const none = await restore(r.name);
+      expect(none.status).toBe(400);
+      expect(none.body.code).toBe('PASSWORD_REQUIRED');
+      const wrong = await restore(r.name, { password: 'Wrong-password-1' });
+      expect(wrong.status).toBe(400);
+      expect(wrong.body.message).toMatch(/password is wrong/);
+      expect((await restore(r.name, { password: 'Backup-pass-1' })).status).toBe(200);
+      expect((await backups()).body.items.find((x: any) => x.name === r.name).encrypted).toBe(true);
+    });
+
+    it('refuses damaged, cut-short and foreign files, and leaves the data alone', async () => {
+      const good = await bytesOf((await make()).body.name);
+      const enc = await bytesOf((await make({ password: 'Backup-pass-1' })).body.name);
+      const before = await snap();
+      const h = { 'x-confirm-shop-code': '1007' };
+      const flipped = Buffer.from(good); flipped[Math.floor(good.length / 2)] ^= 0xff;
+      const encFlipped = Buffer.from(enc); encFlipped[Math.floor(enc.length / 2)] ^= 0xff;
+      const tries = [
+        await upload(flipped, h), await upload(good.subarray(0, Math.floor(good.length / 2)), h), await upload(Buffer.from('hello, this is not a backup'), h),
+        await upload(encFlipped, { ...h, 'x-backup-password': 'Backup-pass-1' }), await upload(Buffer.alloc(0), h),
+      ];
+      expect(tries.map((t) => t.status)).toEqual([400, 400, 400, 400, 400]);
+      expect(tries[2].body.message).toMatch(/not a Shop Billing backup/);
+      expect(tries[3].body.message).toMatch(/password is wrong, or the file is damaged/);
+      expect(tries[4].body.message).toMatch(/No file/);
+      expect(await snap()).toEqual(before);
+      expect((await upload(good, h)).status).toBe(200);
+      expect(await snap()).toEqual(before);
+      expect((await upload(good, { 'x-confirm-shop-code': '5555' })).status).toBe(400);
+    });
+
+    it("rejects a backup that carries another shop's records", async () => {
+      const aId = (await call('GET', '/auth/shop', A)).body._id;
+      const aBuyers = (await call('GET', '/buyers?status=all&limit=100', A)).body.total;
+      const { writeBackupFile } = await import('./modules/backup/format');
+      const ObjectId = (await import('mongoose')).default.Types.ObjectId;
+      const fsm = await import('fs');
+      const header = { t: 'header', format: 'shopbilling-backup', version: 1, createdAt: new Date(), appVersion: 'x', kind: 'manual', shopId: EID, shopCode: '1007', shopName: 'Shop 1007', counts: {} };
+      const craft = async (docs: any[]) => {
+        const file = `/tmp/${dbName}-crafted-${Math.random().toString(36).slice(2)}.sbbackup`;
+        await writeBackupFile(file, (async function* () { yield header; for (const d of docs) yield { t: 'doc', c: d.c, d: d.d }; })());
+        const bytes = fsm.readFileSync(file); fsm.rmSync(file);
+        return bytes;
+      };
+      const before = await snap();
+      const planted = { c: 'buyers', d: { _id: new ObjectId(), shopId: new ObjectId(aId), code: '9999', shopName: 'Planted Buyer' } };
+      const hijack = { c: 'shops', d: { _id: new ObjectId(aId), shopCode: '1001', shopName: 'Hijacked' } };
+      const counter = { c: 'counters', d: { _id: `${aId}:sale:2026-27`, seq: 1 } };
+      const unknown = { c: 'system.users', d: { _id: new ObjectId(), shopId: new ObjectId(EID) } };
+      for (const bad of [planted, hijack, counter, unknown]) {
+        const r = await upload(await craft([bad]), { 'x-confirm-shop-code': '1007' });
+        expect(r.status, JSON.stringify(bad.c)).toBe(400);
+        expect(r.body.message).toMatch(/do not belong to its shop/);
+      }
+      expect((await call('GET', '/buyers?status=all&limit=100', A)).body.total).toBe(aBuyers);
+      expect((await call('GET', '/buyers?q=Planted', A)).body.total).toBe(0);
+      expect((await call('GET', '/auth/shop', A)).body.shopName).not.toBe('Hijacked');
+      expect(await snap()).toEqual(before);
+    });
+
+    it('keeps backups private to their shop and to the owner', async () => {
+      const name = (await backups()).body.items.find((x: any) => !x.encrypted).name;
+      expect((await call('GET', '/backups', B)).body.items).toEqual([]);
+      expect((await call('DELETE', `/backups/${name}`, B)).status).toBe(404);
+      expect((await call('POST', `/backups/${name}/restore`, B, { confirmShopCode: '1002' })).status).toBe(404);
+      expect((await fetch(`${api}/backups/${name}/download`, { headers: { Authorization: `Bearer ${B}` } })).status).toBe(404);
+      const r = await upload(await bytesOf(name), { 'x-confirm-shop-code': '1002' }, B);
+      expect(r.status).toBe(409);
+      expect(r.body.message).toMatch(/belongs to shop 1007/);
+      for (const bad of ['..%2F..%2Fsecret.txt', '1007_20260101-000000_manual.sbbackup.partial', '1002_20260101-000000_manual.sbbackup', 'not-a-backup']) {
+        expect((await fetch(`${api}/backups/${bad}/download`, { headers: { Authorization: `Bearer ${E}` } })).status, bad).toBe(404);
+      }
+      for (const t of [staffToken, undefined]) {
+        expect((await call('GET', '/backups', t)).status).toBe(t ? 403 : 401);
+        expect((await call('POST', '/backups', t, {})).status).toBe(t ? 403 : 401);
+      }
+    });
+
+    it('makes automatic backups when due, keeps only the newest few, and obeys the settings', async () => {
+      const { runDueBackups } = await import('./modules/backup/service');
+      const fs = await import('fs'), path = await import('path');
+      const mine = (names: string[]) => names.filter((n) => n.startsWith('1007_'));
+      const autos = async () => (await backups()).body.items.filter((x: any) => x.kind === 'auto');
+      const age = (hours: number) => { const t = new Date(Date.now() - hours * 3_600_000); for (const f of fs.readdirSync(`${process.env.APP_DATA_DIR}/backups/1007`)) if (f.includes('_auto')) fs.utimesSync(path.join(process.env.APP_DATA_DIR!, 'backups/1007', f), t, t); };
+
+      expect((await call('PUT', '/backups/settings', E, { autoEnabled: true, intervalHours: 0, keepLast: 2 })).status).toBe(400);
+      expect((await call('PUT', '/backups/settings', E, { autoEnabled: true, intervalHours: 1000, keepLast: 2 })).status).toBe(400);
+      expect((await call('PUT', '/backups/settings', E, { autoEnabled: true, intervalHours: 1, keepLast: 2 })).status).toBe(200);
+
+      expect(mine(await runDueBackups())).toHaveLength(1);
+      expect(mine(await runDueBackups())).toHaveLength(0);
+      age(2); expect(mine(await runDueBackups())).toHaveLength(1);
+      age(3); expect(mine(await runDueBackups())).toHaveLength(1);
+      expect(await autos()).toHaveLength(2);
+      expect((await backups()).body.items.filter((x: any) => x.kind === 'manual').length).toBeGreaterThan(0);
+
+      await call('PUT', '/backups/settings', E, { autoEnabled: false, intervalHours: 1, keepLast: 2 });
+      age(10); expect(mine(await runDueBackups())).toHaveLength(0);
+      const first = (await autos())[0].name;
+      expect((await call('DELETE', `/backups/${first}`, E)).status).toBe(200);
+      expect((await autos()).map((x: any) => x.name)).not.toContain(first);
+      expect((await call('DELETE', `/backups/${first}`, E)).status).toBe(404);
+    });
+
+    it('rebuilds the shop on a computer that has lost it, from a backup file', async () => {
+      const saved = (await make()).body;
+      const bytes = await bytesOf(saved.name);
+      const before = await snap();
+
+      const M = await import('./models'); const { Counter } = await import('./utils/numbering');
+      for (const m of [M.Owner, M.Seller, M.Buyer, M.Product, M.Purchase, M.PurchaseItem, M.Sale, M.SalesItem, M.CustomerPayment, M.SupplierPayment, M.SalesReturn, M.PurchaseReturn, M.StockTransaction, M.InvoiceTemplate, M.ShopSettings, M.AuditLog] as any[]) await m.deleteMany({ shopId: EID });
+      await M.Shop.deleteOne({ _id: EID }); await Counter.deleteMany({ _id: { $regex: `^${EID}:` } });
+      expect((await call('POST', '/auth/login', undefined, { email: 'e@shop.test', password: 'Secret123' })).status).toBe(401);
+      expect((await call('GET', '/auth/me', E)).status).toBe(401);
+
+      const bad = await fetch(api + '/restore-new', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: Buffer.from('garbage') });
+      expect(bad.status).toBe(400);
+      const res = await fetch(api + '/restore-new', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes });
+      const body = await res.json();
+      expect(res.status).toBe(201);
+      expect(body).toMatchObject({ shopCode: '1007', shopName: 'Shop 1007', owners: ['e@shop.test'] });
+
+      E = (await call('POST', '/auth/login', undefined, { email: 'e@shop.test', password: 'Secret123' })).body.token;
+      expect(await snap()).toEqual(before);
+      expect((await call('GET', '/inventory/integrity', E)).body.ok).toBe(true);
+      const again = await fetch(api + '/restore-new', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes });
+      expect(again.status).toBe(409);
+      expect((await again.json()).message).toMatch(/already exists/);
+      expect(await snap()).toEqual(before);
+    });
+  });
+
+  describe('protecting the local service', () => {
+    const servers: any[] = [];
+    afterAll(async () => { await Promise.all(servers.map((sv) => new Promise((r) => sv.close(r)))); });
+    const serve = async (port: number, options: object) => {
+      const { createApp } = await import('./app');
+      const sv = createApp(options).listen(port, '127.0.0.1');
+      servers.push(sv);
+      await new Promise((r) => sv.once('listening', r));
+      return `http://127.0.0.1:${port}/api`;
+    };
+
+    it("answers only requests that carry the app's own key", async () => {
+      const base = await serve(4962, { apiKey: 'the-secret-key', rateLimit: false });
+      expect((await fetch(`${base}/health`)).status).toBe(403);
+      expect((await fetch(`${base}/health`, { headers: { 'x-app-key': 'a-wrong-key-xx' } })).status).toBe(403);
+      expect((await fetch(`${base}/health`, { headers: { 'x-app-key': 'the-secret-key' } })).status).toBe(200);
+      const login = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'a@shop.test', password: 'Secret123' }) });
+      expect(login.status).toBe(403);
+      const withKey = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-app-key': 'the-secret-key' }, body: JSON.stringify({ email: 'a@shop.test', password: 'Secret123' }) });
+      expect(withKey.status).toBe(200);
+      const preflight = await fetch(`${base}/sales`, { method: 'OPTIONS', headers: { Origin: 'null', 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'x-app-key,authorization' } });
+      expect(preflight.status).toBeLessThan(300);
+    });
+
+    it('slows down repeated sign-in attempts', async () => {
+      const base = await serve(4963, { rateLimit: { max: 3, windowMs: 60_000 } });
+      const attempt = () => fetch(`${base}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'nobody@shop.test', password: 'Whatever1' }) });
+      expect([(await attempt()).status, (await attempt()).status, (await attempt()).status]).toEqual([401, 401, 401]);
+      const blocked = await attempt();
+      expect(blocked.status).toBe(429);
+      expect(Number(blocked.headers.get('retry-after'))).toBeGreaterThan(0);
+      expect((await blocked.json()).message).toMatch(/Too many attempts/);
+      expect((await fetch(`${base}/health`)).status).toBe(200);
     });
   });
 

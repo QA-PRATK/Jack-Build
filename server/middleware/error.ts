@@ -2,7 +2,7 @@ import { ErrorRequestHandler } from 'express';
 import { ZodError } from 'zod';
 
 export class AppError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public code?: string) {
     super(message);
   }
 }
@@ -14,7 +14,7 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
       fields: Object.fromEntries(err.issues.map((i) => [i.path.join('.'), i.message])),
     });
   }
-  if (err instanceof AppError) return res.status(err.status).json({ message: err.message });
+  if (err instanceof AppError) return res.status(err.status).json({ message: err.message, ...(err.code ? { code: err.code } : {}) });
   if (err?.code === 11000) {
     const keys = Object.keys(err.keyPattern ?? {});
     const message = keys.includes('productNo') ? 'This product number already exists with the same color and size'
